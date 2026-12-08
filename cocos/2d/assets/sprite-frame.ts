@@ -172,6 +172,12 @@ const temp_uvs: IUV[] = [{ u: 0, v: 0 }, { u: 0, v: 0 }, { u: 0, v: 0 }, { u: 0,
 
 export enum SpriteFrameEvent {
     UV_UPDATED = 'uv_updated',
+    /**
+     * [CUSTOM ENGINE] Emitted synchronously by `destroy()`, before the end-of-frame `_destruct` resets the frame's
+     * fields: the frame is no longer valid (`isValid(frame, true)` is false), but listeners can still read it.
+     * Not emitted in the editor, where a release does not destroy assets.
+     */
+    DESTROYED = 'destroyed',
 }
 
 /**
@@ -943,7 +949,24 @@ export class SpriteFrame extends Asset {
         if (this._packable && dynamicAtlasManager) {
             dynamicAtlasManager.deleteAtlasSpriteFrame(this);
         }
-        return super.destroy();
+        const destroyed = super.destroy();
+
+        /*
+            [CUSTOM ENGINE]
+            A released frame is destroyed while renderers may still hold it: the outgoing scene keeps rendering
+            through a context switch, a pooled or hidden node keeps its last frame, a cached reference is applied
+            again. Once '_destruct' nulls '_texture' at the end of the frame, the next render of such a renderer
+            dies on 'getGFXTexture' of null (web), or the native batcher draws a destroyed GFX texture.
+
+            The event lets every holder let go of the frame right now, while nothing has been rendered with it yet
+            ('Sprite' does: it drops the frame). 'destroy' returns false for a frame destroyed already, so the
+            event comes once per frame.
+        */
+        if (destroyed && !EDITOR) {
+            this.emit(SpriteFrameEvent.DESTROYED, this);
+        }
+
+        return destroyed;
     }
 
     /**
