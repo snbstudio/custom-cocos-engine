@@ -37,7 +37,8 @@ import { Material, RenderTexture } from '../../asset/assets';
 import { NodeEventType } from '../../scene-graph/node-event';
 import type { RenderData } from '../renderer/render-data';
 
-// Destroyed frames already reported by 'Sprite._render': it runs every frame, one warning per frame object is enough.
+// Destroyed frames already reported by 'Sprite._render' or the 'spriteFrame' setter: both can run every frame, one
+// warning per frame object is enough.
 const reportedDestroyedFrames = new WeakSet<SpriteFrame>();
 
 /**
@@ -208,12 +209,24 @@ export class Sprite extends UIRenderer {
         return this._spriteFrame;
     }
     set spriteFrame (value) {
+        // [CUSTOM ENGINE] A destroyed frame is never taken: a cached reference (button transition, styler state)
+        // applied again would otherwise bring back what 'SpriteFrameEvent.DESTROYED' has just dropped.
+        if (value && !EDITOR && !cclegacy.isValid(value, true)) {
+            if (!reportedDestroyedFrames.has(value)) {
+                reportedDestroyedFrames.add(value);
+                warn(`[CUSTOM ENGINE] destroyed spriteFrame assigned to 'Sprite.spriteFrame', dropped, uuid: ${value.uuid}, `
+                    + `node: ${this.node.name}`);
+            }
+            value = null;
+        }
+
         if (this._spriteFrame === value) {
             return;
         }
 
         const lastSprite = this._spriteFrame;
         this._spriteFrame = value;
+        this._listenSpriteFrameDestroyed(lastSprite, value);
         this._markForUpdateRenderData();
         this._applySpriteFrame(lastSprite);
         if (EDITOR) {
@@ -481,6 +494,21 @@ export class Sprite extends UIRenderer {
     protected _atlas: SpriteAtlas | null = null;
 
     public __preload (): void {
+        /*
+            [CUSTOM ENGINE]
+            A frame that came with the node (deserialized, instantiated) was written to '_spriteFrame' without the
+            setter, so it is listened to from here, the first activation. One destroyed before that is dropped:
+            nothing has rendered it yet, so the field is enough.
+        */
+        const spriteFrame = this._spriteFrame;
+        if (spriteFrame && !EDITOR) {
+            if (cclegacy.isValid(spriteFrame, true)) {
+                this._listenSpriteFrameDestroyed(null, spriteFrame);
+            } else {
+                this._spriteFrame = null;
+            }
+        }
+
         this.changeMaterialForDefine();
         super.__preload();
 
@@ -516,6 +544,14 @@ export class Sprite extends UIRenderer {
             this.node.off(NodeEventType.SIZE_CHANGED, this._resized, this);
         }
         super.onDestroy();
+    }
+
+    // Override
+    public _onPreDestroy (): void {
+        // [CUSTOM ENGINE] Here and not in 'onDestroy': that one runs only for a sprite that has been activated, while
+        // the setter listens to the frame of an inactive one too. A frame outlives its sprites, so it must not keep them.
+        this._listenSpriteFrameDestroyed(this._spriteFrame, null);
+        super._onPreDestroy();
     }
 
     /**
@@ -716,6 +752,28 @@ export class Sprite extends UIRenderer {
         if (this._assembler) {
             this._assembler.updateUVs!(this);
         }
+    }
+
+    // [CUSTOM ENGINE] 'on' skips a listener that is already there, so listening twice to the same frame is harmless.
+    private _listenSpriteFrameDestroyed (oldFrame: SpriteFrame | null, newFrame: SpriteFrame | null): void {
+        if (EDITOR) {
+            return;
+        }
+        if (oldFrame) {
+            oldFrame.off(SpriteFrameEvent.DESTROYED, this._onSpriteFrameDestroyed, this);
+        }
+        if (newFrame) {
+            newFrame.on(SpriteFrameEvent.DESTROYED, this._onSpriteFrameDestroyed, this);
+        }
+    }
+
+    // [CUSTOM ENGINE] Through the setter: it marks the render data dirty, so the renderer drops out of the render
+    // (and the native draw info lets go of the texture) before the next frame is drawn.
+    private _onSpriteFrameDestroyed (frame: SpriteFrame): void {
+        if (this._spriteFrame !== frame) {
+            return;
+        }
+        this.spriteFrame = null;
     }
 
     private _applySpriteFrame (oldFrame: SpriteFrame | null): void {
