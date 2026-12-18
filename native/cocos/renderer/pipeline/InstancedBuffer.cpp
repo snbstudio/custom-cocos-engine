@@ -33,6 +33,34 @@
 namespace cc {
 namespace pipeline {
 
+namespace {
+
+void destroyItem(InstancedItem &item) {
+    CC_SAFE_DESTROY_AND_DELETE(item.vb);
+    CC_SAFE_DESTROY_AND_DELETE(item.ia);
+    CC_FREE(item.data);
+}
+
+// Compares by GFX object id, not by pointer: the item's buffers may already be freed and their
+// addresses reused, and a pointer match then draws another mesh with this sub-model's transform.
+bool drawsSameGeometry(const InstancedItem &item, const gfx::InputAssembler *sourceIA) {
+    if (item.indexBufferID != gfx::GFXObject::getObjectID(sourceIA->getIndexBuffer())) {
+        return false;
+    }
+    const auto &vertexBuffers = sourceIA->getVertexBuffers();
+    if (item.vertexBufferIDs.size() != vertexBuffers.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < vertexBuffers.size(); ++i) {
+        if (item.vertexBufferIDs[i] != gfx::GFXObject::getObjectID(vertexBuffers[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
 InstancedBuffer::InstancedBuffer(const scene::Pass *pass)
 : _pass(pass),
   _device(gfx::Device::getInstance()) {
@@ -44,9 +72,7 @@ InstancedBuffer::~InstancedBuffer() {
 
 void InstancedBuffer::destroy() {
     for (auto &instance : _instances) {
-        CC_SAFE_DESTROY_AND_DELETE(instance.vb);
-        CC_SAFE_DESTROY_AND_DELETE(instance.ia);
-        CC_FREE(instance.data);
+        destroyItem(instance);
     }
     _instances.clear();
 }
@@ -82,7 +108,7 @@ void InstancedBuffer::merge(scene::SubModel *subModel, uint32_t passIdx, gfx::Sh
     _sortRender.shaderID = shaderId;
     _sortRender.passIndex = passIdx;
     for (auto &instance : _instances) {
-        if (instance.ia->getIndexBuffer() != sourceIA->getIndexBuffer() || instance.drawInfo.instanceCount >= MAX_CAPACITY) {
+        if (!drawsSameGeometry(instance, sourceIA) || instance.drawInfo.instanceCount >= MAX_CAPACITY) {
             continue;
         }
 
@@ -157,7 +183,11 @@ void InstancedBuffer::merge(scene::SubModel *subModel, uint32_t passIdx, gfx::Sh
                           lightingMap, reflectionProbeCubemap, reflectionProbePlanarMap, reflectionProbeType, reflectionProbeBlendCubemap,
                           ia->getDrawInfo()};
     item.drawInfo.instanceCount = 1;
-    _instances.emplace_back(item);
+    item.indexBufferID = gfx::GFXObject::getObjectID(indexBuffer);
+    for (const auto *sourceVB : sourceIA->getVertexBuffers()) {
+        item.vertexBufferIDs.emplace_back(gfx::GFXObject::getObjectID(sourceVB));
+    }
+    _instances.emplace_back(std::move(item));
     _hasPendingModels = true;
 }
 
@@ -171,8 +201,19 @@ void InstancedBuffer::uploadBuffers(gfx::CommandBuffer *cmdBuff) const {
 }
 
 void InstancedBuffer::clear() {
-    for (auto &instance : _instances) {
-        instance.drawInfo.instanceCount = 0;
+    // Items are never matched by their mesh again once it is released, so drop the ones that sit
+    // idle: otherwise every reload of a mesh leaves one more item here for the app's lifetime.
+    // The grace period keeps an item whose model is briefly culled or whose pass skips a frame.
+    for (auto it = _instances.begin(); it != _instances.end();) {
+        if (it->drawInfo.instanceCount) {
+            it->idleFrames = 0;
+        } else if (++it->idleFrames > MAX_IDLE_FRAMES) {
+            destroyItem(*it);
+            it = _instances.erase(it);
+            continue;
+        }
+        it->drawInfo.instanceCount = 0;
+        ++it;
     }
     _hasPendingModels = false;
 }
