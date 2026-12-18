@@ -101,6 +101,9 @@ using namespace cc;
 %ignore cc::pipeline::CSMLayers::getLayers;
 %ignore cc::pipeline::CSMLayers::getSpecialLayer;
 
+%ignore cc::pipeline::InstancedItem::indexBufferID;
+%ignore cc::pipeline::InstancedItem::vertexBufferIDs;
+%ignore cc::pipeline::InstancedItem::idleFrames;
 %ignore cc::pipeline::GeometryRendererInfo;
 %ignore cc::pipeline::GeometryRenderer::activate;
 %ignore cc::pipeline::GeometryRenderer::render;

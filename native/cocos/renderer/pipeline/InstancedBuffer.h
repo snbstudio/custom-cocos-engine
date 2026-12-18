@@ -51,6 +51,15 @@ struct CC_DLL InstancedItem {
     uint32_t reflectionProbeType = 0;
     gfx::Texture *reflectionProbeBlendCubemap = nullptr;
     gfx::DrawInfo drawInfo;
+    // The geometry this item draws, by GFX object id. `ia` keeps raw pointers to the source mesh's
+    // buffers and does not retain them: once that mesh is released they dangle, and a new buffer
+    // can be allocated at the same address. An id is never reused, so it tells a reallocated
+    // buffer apart from the one this item was built from. 0 stands for "no index buffer", as in
+    // `gfx::GFXObject::getObjectID(nullptr)`.
+    uint32_t indexBufferID = 0;
+    ccstd::vector<uint32_t> vertexBufferIDs;
+    // Consecutive frames in which nothing was merged into this item.
+    uint32_t idleFrames = 0;
 };
 using InstancedItemList = ccstd::vector<InstancedItem>;
 using DynamicOffsetList = ccstd::vector<uint32_t>;
@@ -59,6 +68,8 @@ class InstancedBuffer : public RefCounted {
 public:
     static constexpr uint32_t INITIAL_CAPACITY = 32;
     static constexpr uint32_t MAX_CAPACITY = 1024;
+    // An item unused for this many frames is destroyed: its mesh is most likely gone.
+    static constexpr uint32_t MAX_IDLE_FRAMES = 120;
 
     explicit InstancedBuffer(const scene::Pass *pass);
     ~InstancedBuffer() override;
