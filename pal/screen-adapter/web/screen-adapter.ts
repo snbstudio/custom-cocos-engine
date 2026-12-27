@@ -439,12 +439,12 @@ class ScreenAdapter extends EventTarget {
                 const mediaQueryResolution = window.matchMedia(`(resolution: ${dpr}dppx)`);
                 if (mediaQueryResolution.addEventListener) {
                     mediaQueryResolution.addEventListener('change', (): void => {
-                        this.emit('window-resize', this.windowSize.width, this.windowSize.height);
+                        this._emitSizeEvent('window-resize');
                         updateDPRChangeListener();
                     }, { once: true });
                 } else if (mediaQueryResolution.addListener) {
                     mediaQueryResolution.addListener((): void => {
-                        this.emit('window-resize', this.windowSize.width, this.windowSize.height);
+                        this._emitSizeEvent('window-resize');
                     });
                 }
             };
@@ -497,8 +497,20 @@ class ScreenAdapter extends EventTarget {
         }
         document.addEventListener(this._fn.fullscreenchange, () => {
             this._onFullscreenChange?.();
-            this.emit('fullscreen-change', this.windowSize.width, this.windowSize.height);
+            this._emitSizeEvent('fullscreen-change');
         });
+    }
+    /**
+     * The browser can report a zero-sized window, e.g. while it is minimized or its web view is collapsed.
+     * Such a size is not dispatched, same as on native: the swapchain would be resized to zero and `View` would throw.
+     * The restored size is dispatched as usual.
+     */
+    private _emitSizeEvent (eventName: 'window-resize' | 'fullscreen-change'): void {
+        const { width, height } = this.windowSize;
+        if (width === 0 || height === 0) {
+            return;
+        }
+        this.emit(eventName, width, height);
     }
     private _convertToSizeInCssPixels (size: Size): Size {
         const clonedSize = size.clone();
@@ -647,7 +659,7 @@ class ScreenAdapter extends EventTarget {
             || this._cachedFrameStyle.height !== this._gameFrame.style.height
             || this._cachedContainerStyle.width !== this._gameContainer.style.width
             || this._cachedContainerStyle.height !== this._gameContainer.style.height)) {
-            this.emit('window-resize', this.windowSize.width, this.windowSize.height);
+            this._emitSizeEvent('window-resize');
 
             // Update Cache
             this._cachedFrameStyle.width = this._gameFrame.style.width;
